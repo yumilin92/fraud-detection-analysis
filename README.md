@@ -1,141 +1,76 @@
-# 💳 Credit Card Fraud Detection
+# Credit card fraud detection
 
-A machine learning pipeline to detect fraudulent credit card transactions 
-using real anonymized data from a European bank.
+Flag fraudulent card transactions in anonymised data from a European bank. Only 0.17% of transactions are fraud, so a model that calls everything legitimate is 99.83% accurate and useless. The real question is how many fraud cases can be caught for a given number of false alarms, and where to set that trade-off. Notebook 01 builds and tunes the model, 02 explains it with SHAP and checks its stability with cross-validation, and 03 runs a logistic-regression version on encrypted data.
 
-The key challenge: only **0.17% of transactions are fraudulent** — 
-standard models fail completely on such imbalanced data.
+## Data
 
----
+- [Credit Card Fraud Detection](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) (Kaggle), originally from Université Libre de Bruxelles (ULB). Not included in the repo.
+- 284,807 transactions over two days, 492 of them fraud (0.17%).
+- Features: V1-V28 are PCA components (the original features are confidential), plus Time and Amount.
 
-## 📓 Notebooks
+## Approach
 
-| Notebook | Description |
-|----------|-------------|
-| [01 — Fraud Detection](01_fraud_detection.ipynb) | EDA, SMOTE, XGBoost, threshold tuning |
-| [02 — Model Explainability](02_model_explainability.ipynb) | SHAP, Cross-Validation, Precision-Recall |
-| [03 — FHE Privacy Preserving](03_fhe_privacy_preserving.ipynb) | TenSEAL CKKS |
+- Split: stratified 80/20 train/test (98 fraud cases in the 56,962-row test set).
+- Imbalance: SMOTE on the training split only, to a 50/50 balance. The test set keeps the real 0.17% rate.
+- Models: logistic regression, XGBoost and LightGBM with default settings, then a randomised search over XGBoost parameters.
+- Metrics: precision, recall, F1 and ROC-AUC on the test set; average precision in notebook 02.
+- Threshold: scanned from 0.10 to 0.89 and set to the value with the best F1 (0.86).
+- Explainability: SHAP on the XGBoost model, globally and for single transactions.
+- Stability: stratified 5-fold CV with SMOTE inside the pipeline, on a 50,000-row sample.
 
----
+## Results
 
-## 📊 Results
+Test set, threshold 0.5 unless noted:
 
-| Metric | Score |
-|--------|-------|
-| F1 Score | **0.851** |
-| ROC-AUC | **0.979** |
-| Precision | 0.856 |
-| Recall | 0.847 |
-
-Out of 98 fraud cases in the test set:
-- **83 caught** — customers protected
-- **14 false alarms** — legitimate customers wrongly flagged
-- **15 missed** — unavoidable at current threshold
-
----
-
-## 🔍 Approach
-
-### The Imbalance Problem
-A naive model predicting "all legitimate" achieves 99.83% accuracy 
-but detects zero fraud. We solve this with:
-- **SMOTE** — synthetic oversampling of fraud cases to 50/50 balance
-- **Proper metrics** — Precision, Recall, F1, ROC-AUC (not accuracy)
-
-### Models Compared
 | Model | Precision | Recall | F1 | ROC-AUC |
 |-------|-----------|--------|----|---------|
 | Logistic Regression | 0.058 | 0.918 | 0.109 | 0.970 |
 | LightGBM | 0.500 | 0.888 | 0.640 | 0.969 |
-| **XGBoost** | **0.731** | **0.888** | **0.802** | **0.979** |
-| **XGBoost + Threshold Tuning** | **0.856** | **0.847** | **0.851** | **0.979** |
+| XGBoost | 0.731 | 0.888 | 0.802 | 0.979 |
+| XGBoost, tuned parameters | 0.723 | 0.878 | 0.793 | 0.981 |
+| XGBoost, threshold 0.86 (final) | 0.856 | 0.847 | 0.851 | 0.979 |
 
-### Threshold Tuning
-Default classification threshold (0.50) was raised to **0.86** — 
-the model only flags a transaction as fraud when 86%+ confident.
-This improved F1 from 0.802 to **0.851**.
+At threshold 0.86 the model catches 83 of the 98 fraud cases, flags 14 legitimate transactions and misses 15.
 
----
+- Parameter tuning did not help. Moving the threshold did: precision went from 0.731 to 0.856 at the cost of 4 more missed fraud cases.
+- 5-fold CV gives mean F1 0.807 ± 0.041 at threshold 0.5, close to the single-split 0.802. Per-fold precision ranges from 0.70 to 0.93, because each fold has only about 17 fraud cases.
+- Average precision is 0.877 against a random baseline of 0.0017.
+- SHAP ranks V14 (mean |SHAP| about 2.4) and V4 (about 2.0) well ahead of every other feature (below 0.85). Amount is not in the top 20.
+- Encrypted inference (notebook 03, TenSEAL CKKS): the logistic regression score computed on encrypted features gives the same decision as plaintext for 10 of 10 test transactions, mean probability difference 0.0115, about 0.014 s per transaction.
 
-## 📁 Repository Structure
-```
-fraud-detection-analysis/
-│
-├── data/
-│   └── creditcard.csv              # raw dataset (download from Kaggle)
-│
-├── visuals/
-│   ├── eda_overview.png            # class imbalance + amount + time
-│   ├── threshold_tuning.png        # precision/recall vs threshold
-│   ├── final_evaluation.png        # confusion matrix + ROC curve
-│   ├── shap_global.png             # global feature importance (SHAP)
-│   ├── shap_local.png              # local transaction explanations
-│   └── precision_recall.png        # PR curve + optimal threshold
-│
-├── models/
-│   ├── xgb_fraud_model.pkl         # trained XGBoost model
-│   └── optimal_threshold.pkl       # best classification threshold
-│
-├── 01_fraud_detection.ipynb        # EDA, SMOTE, modeling, tuning
-├── 02_model_explainability.ipynb   # SHAP, CV, Precision-Recall
-└── README.md
-```
+## Limitations and next steps
 
----
+- The threshold is chosen on the test set and the final metrics are reported on the same set, so F1 0.851 is optimistic. The threshold should be picked on a validation split or inside CV.
+- The threshold grid in notebook 01 stopped at 0.89. Notebook 02 scans the full range with the same model and finds the best F1 at 0.98 (F1 0.860). F1 is fairly flat between 0.85 and 0.98, so the choice should come from costs, not from the F1 peak.
+- F1 weighs a missed fraud and a false alarm equally. With transaction amounts and a review cost per alert, the threshold could be set to minimise expected cost.
+- The Amount/Time scaler is fit on the full data before splitting, a small leak.
+- SMOTE was not compared with class weighting on the original data.
+- V1-V28 are anonymised, so SHAP explanations cannot be turned into reasons an investigator could act on (merchant, location, device).
+- In notebook 03 only the linear score is computed under encryption; the sigmoid runs after decryption. The 10 transactions tested contain no fraud, so they show that encrypted inference matches plaintext, not how well it detects fraud.
 
-## 💡 Key Insights
-
-1. **Class imbalance is the core challenge** — SMOTE and proper metrics 
-   are essential for any fraud detection system
-2. **XGBoost outperforms** simpler models significantly in imbalanced settings
-3. **Threshold tuning matters** — raising threshold from 0.50 to 0.86 
-   improved F1 by 6% with minimal Recall loss
-4. **The 15 missed fraud cases** represent a business decision, not just 
-   a technical limitation — optimal threshold depends on the cost of 
-   fraud vs cost of blocking legitimate customers
-
----
-
-## 🛠️ Tech Stack
-
-- **Python 3.12**
-- **pandas / numpy** — data manipulation
-- **matplotlib / seaborn** — visualization
-- **scikit-learn** — model evaluation, SMOTE pipeline
-- **imbalanced-learn** — SMOTE oversampling
-- **XGBoost** — gradient boosting model
-- **LightGBM** — gradient boosting comparison
-- **joblib** — model serialization
-
----
-
-## 📦 Dataset
-
-**Source:** [Kaggle — Credit Card Fraud Detection](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud)  
-**Original source:** Université Libre de Bruxelles (ULB)  
-**Size:** 284,807 transactions | 492 fraud cases (0.17%) | 2 days
-
-> The dataset contains only numerical features (V1–V28) resulting 
-> from PCA transformation to protect confidentiality.
-
----
-
-## 🚀 Getting Started
+## How to run
 
 ```bash
-git clone https://github.com/yumilin92/fraud-detection-analysis.git
-cd fraud-detection-analysis
-
-pip install pandas numpy matplotlib seaborn scikit-learn imbalanced-learn xgboost lightgbm joblib
-
+pip install pandas numpy matplotlib seaborn scikit-learn imbalanced-learn xgboost lightgbm shap tenseal joblib
+# download creditcard.csv from Kaggle into data/
 jupyter notebook
 ```
 
----
+Run the notebooks in order. Notebook 01 saves the model and threshold to `models/` and plots to `visuals/`.
 
-## 👤 Author
+## Repository structure
 
-**Yulia Vovk**  
-Economics background + Data Science  
-📍 Tokyo, Japan  
-🔗 [Kaggle](https://kaggle.com/yuliavovk) | [GitHub](https://github.com/yumilin92)
+```
+fraud-detection-analysis/
+├── data/                              # creditcard.csv goes here (not tracked)
+├── models/
+│   ├── xgb_fraud_model.pkl            # XGBoost trained in notebook 01
+│   └── optimal_threshold.pkl          # threshold 0.86
+├── visuals/                           # EDA, threshold, evaluation, SHAP and PR plots
+├── 01_fraud_detection.ipynb           # EDA, SMOTE, models, threshold tuning
+├── 02_model_explainability.ipynb      # SHAP, cross-validation, precision-recall
+├── 03_fhe_privacy_preserving.ipynb    # logistic regression on encrypted data (TenSEAL)
+└── README.md
+```
+
+Yulia Vovk, Tokyo. [Kaggle](https://kaggle.com/yuliavovk) | [GitHub](https://github.com/yumilin92)
